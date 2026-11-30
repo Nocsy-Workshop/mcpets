@@ -210,7 +210,9 @@ public class PetStats {
      * Set the pet as dead
      */
     public void setDead() {
-        setHealth(0);
+        // Called from PetDeathEvent, i.e. while the entity is already dying (EntityDeathEvent).
+        // Calling setHealth(0) on it again makes the server run die() once more, which fires a new
+        // EntityDeathEvent -> PetDeathEvent -> setDead() ... until the stack overflows.
         currentHealth = 0;
     }
 
