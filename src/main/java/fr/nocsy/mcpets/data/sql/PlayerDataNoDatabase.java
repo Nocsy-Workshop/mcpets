@@ -106,7 +106,10 @@ public class PlayerDataNoDatabase extends AbstractConfig {
             PetStats stats = PetStats.unserialize(seria);
             if (stats == null)
                 continue;
-            stats.launchTimers();
+            // A healthy pet must be summonable on the same tick as the first YAML read.
+            if (stats.isDead()) {
+                stats.launchTimers();
+            }
             PetStats.register(stats);
         }
 

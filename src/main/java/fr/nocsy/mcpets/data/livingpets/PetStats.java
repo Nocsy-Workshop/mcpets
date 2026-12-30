@@ -210,7 +210,7 @@ public class PetStats {
      * Set the pet as dead
      */
     public void setDead() {
-        setHealth(0);
+        // PR #99: The entity is already dying. Record the death without triggering another one.
         currentHealth = 0;
     }
 

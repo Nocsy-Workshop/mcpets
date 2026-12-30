@@ -555,6 +555,11 @@ public class Pet {
         if (petStats != null || petLevels == null || petLevels.isEmpty())
             return;
 
+        // The initial YAML read replaces registered stats. Load it before choosing this pet's stats.
+        if (owner != null && !GlobalConfig.getInstance().isDatabaseSupport()) {
+            PlayerData.get(owner);
+        }
+
         // If it already has registered pet stats, then we just read them from the loaded ones
         // Else we create default pet stats that will serve as the base
         petStats = Optional.ofNullable(PetStats.get(id, owner)).orElseGet(() -> {
