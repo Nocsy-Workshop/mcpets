@@ -495,44 +495,60 @@ public class Pet {
         final PetTamingEvent event = new PetTamingEvent(this, value);
         Utils.callEvent(event);
 
-        if (!event.isCancelled()) {
-            // Starts following the tamer
+        if (event.isCancelled())
+            return;
+
+        tamingProgress = event.getTamingProgress();
+        if (event.isTamingComplete()) {
+            // A wild pet can follow its tamer before they earn the summon permission.
+            // Pause that AI until the grant is visible, then start the normal owned pet AI.
+            stopAI();
+            final UUID tamer = owner;
+            final ActiveMob mob = activeMob;
+            Utils.givePermissionAsync(tamer, permission).whenCompleteAsync((ignored, error) -> {
+                if (activeMob != mob || !tamer.equals(owner) || !isStillHere())
+                    return;
+
+                final Player player = Bukkit.getPlayer(tamer);
+                if (player == null) {
+                    despawn(PetDespawnReason.OWNER_NOT_HERE);
+                    return;
+                }
+                if (error != null || (checkPermission && !player.hasPermission(permission))) {
+                    if (error != null)
+                        MCPets.getLog().log(Level.WARNING, "Could not grant the taming permission for " + id, error);
+                    despawn(PetDespawnReason.DONT_HAVE_PERM);
+                    return;
+                }
+                finishTaming();
+            }, Bukkit.getScheduler().getMainThreadExecutor(MCPets.getInstance()));
+        } else {
             AI();
+            runTamingSkill(tamingProgressSkill);
+        }
+    }
 
-            tamingProgress = event.getTamingProgress();
+    private void finishTaming() {
+        setPetStats();
+        changeActiveMobTo(activeMob, owner, true, PetDespawnReason.REPLACED);
 
-            // If taming is complete, then give the access to the owner
-            if (event.isTamingComplete()) {
-                // Set up the pet stats
-                setPetStats();
-                // Give the access
-                Utils.givePermission(owner, permission);
-                // Activate the pet in MCPets, coz so far it was just following the owner
-                changeActiveMobTo(activeMob, owner, true, PetDespawnReason.REPLACED);
+        if (petStats != null) {
+            Bukkit.getScheduler().runTaskLater(MCPets.getInstance(), () -> {
+                if (!isStillHere())
+                    return;
+                petStats.refreshMaxHealth();
+                petStats.setHealth(petStats.getCurrentLevel().getMaxHealth());
+            }, 2L);
+        }
+        runTamingSkill(tamingOverSkill);
+    }
 
-                // Set the health at the top after taming
-                new BukkitRunnable() {
-                    @Override
-                    public void run() {
-                        petStats.refreshMaxHealth();
-                        petStats.setHealth(petStats.getCurrentLevel().getMaxHealth());
-                    }
-                }.runTaskLater(MCPets.getInstance(), 2L);
-                final Skill tamingOverSkillMM = Utils.getSkill(tamingOverSkill);
-                if (tamingOverSkillMM != null) {
-                    try {
-                        tamingOverSkillMM.execute(new SkillMetadataImpl(SkillTriggers.CUSTOM, activeMob, activeMob.getEntity()));
-                    } catch (final Exception ignored) {
-                    }
-                }
-            } else {
-                final Skill tamingProgressSkillMM = Utils.getSkill(tamingProgressSkill);
-                if (tamingProgressSkillMM != null) {
-                    try {
-                        tamingProgressSkillMM.execute(new SkillMetadataImpl(SkillTriggers.CUSTOM, activeMob, activeMob.getEntity()));
-                    } catch (final Exception ignored) {
-                    }
-                }
+    private void runTamingSkill(final String skillName) {
+        final Skill skill = Utils.getSkill(skillName);
+        if (skill != null) {
+            try {
+                skill.execute(new SkillMetadataImpl(SkillTriggers.CUSTOM, activeMob, activeMob.getEntity()));
+            } catch (final Exception ignored) {
             }
         }
     }
@@ -1019,7 +1035,8 @@ public class Pet {
                 }
 
                 final String permission = getInstance().getPermission();
-                if (getInstance().isCheckPermission() && (permission == null || !p.hasPermission(permission))) {
+                if (tamingProgress >= 1 && getInstance().isCheckPermission() &&
+                        (permission == null || !p.hasPermission(permission))) {
                     Debugger.send("§6[AiManager] : §cPet " + getId() + " despawned because the owner doesn't have permission");
                     getInstance().despawn(PetDespawnReason.DONT_HAVE_PERM);
                     stopAI();
