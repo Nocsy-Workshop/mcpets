@@ -17,7 +17,9 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.event.Event;
+import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.util.BoundingBox;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.profile.PlayerProfile;
@@ -101,22 +103,39 @@ public class Utils {
     }
 
     /**
-     * Location bruiser
-     */
-    /**
-     * Check that a location has enough vertical clearance to spawn a mount
-     * (feet + head block must both be passable). Used to prevent the mount
-     * wall-clip exploit where a mount spawned inside a solid block lets the
-     * rider end up clipped into geometry.
+     * Reserve room for a standing player when spawning a mount without a rider yet.
      */
     public static boolean isLocationClearForMount(final Location loc) {
         if (loc == null || loc.getWorld() == null)
             return false;
-        final Block feet = loc.getBlock();
-        final Block head = loc.clone().add(0, 1, 0).getBlock();
-        return feet.isPassable() && head.isPassable();
+        final double x = loc.getX(), y = loc.getY(), z = loc.getZ();
+        return isMountSpaceClear(loc.getWorld(), new BoundingBox(x - 0.3, y, z - 0.3, x + 0.3, y + 1.8, z + 0.3));
     }
 
+    /**
+     * Check only the solid parts of blocks, so a rider can stand on a slab or a stair.
+     */
+    public static boolean isMountSpaceClear(final World world, final BoundingBox rider) {
+        // Ignore rounding at touching faces. Fences and walls extend into the cell above.
+        final BoundingBox box = rider.clone().expand(-1.0E-7);
+        final int minY = Math.max(world.getMinHeight(), (int) Math.floor(box.getMinY()) - 1);
+        final int maxY = Math.min(world.getMaxHeight() - 1, (int) Math.floor(box.getMaxY()));
+        for (int x = (int) Math.floor(box.getMinX()); x < box.getMaxX(); x++) {
+            for (int z = (int) Math.floor(box.getMinZ()); z < box.getMaxZ(); z++) {
+                for (int y = minY; y <= maxY; y++) {
+                    final Block block = world.getBlockAt(x, y, z);
+                    // Bukkit collision shapes use coordinates relative to their block.
+                    if (!block.isEmpty() && block.getCollisionShape().overlaps(box.clone().shift(-x, -y, -z)))
+                        return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Choose a nearby location for a pet that spawns away from its owner.
+     */
     public static Location bruised(Location loc, final double distance) {
         final Location origin = loc.clone();
 

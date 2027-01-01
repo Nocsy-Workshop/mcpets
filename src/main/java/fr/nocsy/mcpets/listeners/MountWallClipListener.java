@@ -4,49 +4,63 @@ import fr.nocsy.mcpets.MCPets;
 import fr.nocsy.mcpets.data.Pet;
 import fr.nocsy.mcpets.data.config.Language;
 import fr.nocsy.mcpets.utils.Utils;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityMountEvent;
-import org.bukkit.scheduler.BukkitRunnable;
+import org.bukkit.util.BoundingBox;
 
 /**
- * Detects players ending up clipped inside a solid block right after mounting
- * a pet (mount wall-clip exploit) and rolls them back to the location they
- * were at when they triggered the mount.
+ * Return riders to their starting position if mounting puts them inside a block.
  */
 public class MountWallClipListener implements Listener {
 
-    @EventHandler
+    private static final double MAX_SEAT_DIP = 1.0 / 8.0;
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onMount(final EntityMountEvent event) {
         if (!(event.getEntity() instanceof final Player player))
             return;
 
-        final Pet pet = Pet.getFromEntity(event.getMount());
+        final Entity mount = event.getMount();
+        final Pet pet = Pet.getFromEntity(mount);
         if (pet == null)
             return;
 
-        final Location safeLoc = player.getLocation().clone();
-
-        // If the player was already inside a solid block before mounting,
-        // don't trust this position as a rollback target.
-        if (!Utils.isLocationClearForMount(safeLoc))
+        final Location start = player.getLocation();
+        final BoundingBox before = player.getBoundingBox();
+        if (!Utils.isMountSpaceClear(start.getWorld(), before))
             return;
 
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                if (!player.isOnline() || player.isDead())
-                    return;
-                if (Utils.isLocationClearForMount(player.getLocation()))
-                    return;
+        Bukkit.getScheduler().runTaskLater(MCPets.getInstance(), () -> {
+            if (!player.isOnline() || player.isDead() || player.getWorld() != start.getWorld())
+                return;
+            // The mount attempt may have been denied, or the player may already have left.
+            if (!pet.isStillHere() || !mount.getUniqueId().equals(pet.getActiveMob().getEntity().getUniqueId()) ||
+                    (!mount.equals(player.getVehicle()) && !pet.hasMount(player)))
+                return;
 
-                pet.dismount(player);
-                player.teleport(safeLoc);
-                Language.NOT_MOUNTABLE_HERE.sendMessage(player);
-            }
-        }.runTaskLater(MCPets.getInstance(), 2L);
+            final BoundingBox rider = player.getBoundingBox();
+            // A low ceiling can force a crouch before this check. Preserve the original headroom.
+            final double headroom = Math.max(0, before.getHeight() - rider.getHeight());
+            // Allow an animated seat to dip slightly below the starting floor only.
+            final double dip = before.getMinY() - rider.getMinY();
+            final double allowance = dip > 0 && dip <= MAX_SEAT_DIP ? dip : 0;
+            rider.expand(0, -allowance, 0, 0, headroom, 0);
+
+            if (Utils.isMountSpaceClear(player.getWorld(), rider))
+                return;
+
+            pet.dismount(player);
+            if (mount.equals(player.getVehicle()))
+                player.leaveVehicle();
+            if (Utils.isMountSpaceClear(start.getWorld(), before))
+                player.teleport(start);
+            Language.NOT_ENOUGH_MOUNT_SPACE.sendMessage(player);
+        }, 2L);
     }
 }

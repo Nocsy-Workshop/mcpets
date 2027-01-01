@@ -702,35 +702,17 @@ public class Pet {
                 // Initialize the entity
                 final Entity ent;
                 try {
-                    // Spawn the mythicMobs
-                    // if it's autoride then we spawn it at the player's location so he can climb on it directly
-                    // Otherwise we spawn the pet around according to the noise
-                    if (autoRide) {
-                        // Reject mount spawns inside solid blocks — prevents the wall-clip exploit
-                        // where a mount is spawned in a wall to drag the rider through it.
-                        if (this.isMount() && !Utils.isLocationClearForMount(loc)) {
-                            Debugger.send("§cBlocked mount spawn inside a solid block for pet §6" + id + "§c (owner: " + owner + ").");
-                            final Player ownerPlayer = Bukkit.getPlayer(owner);
-                            if (ownerPlayer != null)
-                                Language.NOT_MOUNTABLE_HERE.sendMessage(ownerPlayer);
-                            despawn(PetDespawnReason.SPAWN_ISSUE);
-                            return BLOCKED;
-                        }
-                        ent = MCPets.getMythicMobs().getAPIHelper().spawnMythicMob(mythicMobName, loc);
-                    } else {
-                        Location spawnLoc = loc;
-                        if (bruise)
-                            spawnLoc = Utils.bruised(loc, getSpawnRange());
-                        if (this.isMount() && !Utils.isLocationClearForMount(spawnLoc)) {
-                            Debugger.send("§cBlocked mount spawn inside a solid block for pet §6" + id + "§c (owner: " + owner + ").");
-                            final Player ownerPlayer = Bukkit.getPlayer(owner);
-                            if (ownerPlayer != null)
-                                Language.NOT_MOUNTABLE_HERE.sendMessage(ownerPlayer);
-                            despawn(PetDespawnReason.SPAWN_ISSUE);
-                            return BLOCKED;
-                        }
-                        ent = MCPets.getMythicMobs().getAPIHelper().spawnMythicMob(mythicMobName, spawnLoc);
+                    // AutoRide always spawns the mount at the player's position.
+                    final Location spawnLoc = !autoRide && bruise ? Utils.bruised(loc, getSpawnRange()) : loc;
+                    if (isMount() && !Utils.isLocationClearForMount(spawnLoc)) {
+                        Debugger.send("§cNot enough room to spawn mount §6" + id + "§c (owner: " + owner + ").");
+                        final Player ownerPlayer = Bukkit.getPlayer(owner);
+                        if (ownerPlayer != null)
+                            Language.NOT_ENOUGH_MOUNT_SPACE.sendMessage(ownerPlayer);
+                        despawn(PetDespawnReason.CANCELLED);
+                        return BLOCKED;
                     }
+                    ent = MCPets.getMythicMobs().getAPIHelper().spawnMythicMob(mythicMobName, spawnLoc);
                 } catch (final NullPointerException | NoSuchElementException ex) {
                     // if there's been a problem, trigger a despawn
                     Debugger.send("§cMythicMob " + mythicMobName + " was not found.");
