@@ -69,80 +69,44 @@ public class PetListener implements Listener {
             return;
         }
 
-        Entity ent = e.getRightClicked();
+        final Pet pet = Pet.getFromEntity(e.getRightClicked());
+        if (pet == null || !pet.isTamed()) return;
 
-        Pet pet = Pet.getFromEntity(ent);
-
-        if (pet != null && pet.getOwner() != null &&
-                pet.getOwner().equals(p.getUniqueId())) {
-            PetOwnerInteractEvent event = new PetOwnerInteractEvent(pet);
+        if (p.getUniqueId().equals(pet.getOwner())) {
+            final PetOwnerInteractEvent event = new PetOwnerInteractEvent(pet);
             Utils.callEvent(event);
             if (event.isCancelled()) return;
-
-            // Check if this is a mount and open the appropriate menu
-            if (pet.isMount()) {
-                MountInteractionMenu menu = new MountInteractionMenu(pet, p.getUniqueId());
-                pet.setLastInteractedWith(p);
-                menu.open(p);
-            } else {
-                PetInteractionMenu menu = new PetInteractionMenu(pet, p.getUniqueId());
-                pet.setLastInteractedWith(p);
-                menu.open(p);
-            }
+        } else if (!p.isOp()) {
+            return;
         }
-        if (pet != null && p.isOp()) {
-            // Check if this is a mount and open the appropriate menu
-            if (pet.isMount()) {
-                MountInteractionMenu menu = new MountInteractionMenu(pet, pet.getOwner());
-                pet.setLastOpInteracted(p);
-                menu.open(p);
-            } else {
-                PetInteractionMenu menu = new PetInteractionMenu(pet, pet.getOwner());
-                pet.setLastOpInteracted(p);
-                menu.open(p);
-            }
-        }
+        openInteractionMenu(p, pet);
     }
 
     @EventHandler
     public void interact(EntityDamageByEntityEvent e) {
         if (!GlobalConfig.getInstance().isLeftClickToOpen()) return;
-
         if (!(e.getDamager() instanceof Player p)) return;
-
         if (GlobalConfig.getInstance().isSneakMode() && !p.isSneaking()) return;
 
-        Entity ent = e.getEntity();
+        final Pet pet = Pet.getFromEntity(e.getEntity());
+        if (pet == null || (!p.isOp() && !p.getUniqueId().equals(pet.getOwner()))) return;
 
-        Pet pet = Pet.getFromEntity(ent);
+        e.setCancelled(true);
+        e.setDamage(0);
+        if (pet.isTamed())
+            openInteractionMenu(p, pet);
+    }
 
-        if (pet != null && pet.getOwner() != null && pet.getOwner().equals(p.getUniqueId())) {
-            if (pet.isMount()) {
-                MountInteractionMenu menu = new MountInteractionMenu(pet, p.getUniqueId());
-                pet.setLastInteractedWith(p);
-                menu.open(p);
-            } else {
-                PetInteractionMenu menu = new PetInteractionMenu(pet, p.getUniqueId());
-                pet.setLastInteractedWith(p);
-                menu.open(p);
-            }
-            e.setCancelled(true);
-            e.setDamage(0);
-        }
-        if (pet != null && p.isOp()) {
-            // Check if this is a mount and open the appropriate menu
-            if (pet.isMount()) {
-                MountInteractionMenu menu = new MountInteractionMenu(pet, pet.getOwner());
-                pet.setLastOpInteracted(p);
-                menu.open(p);
-            } else {
-                PetInteractionMenu menu = new PetInteractionMenu(pet, pet.getOwner());
-                pet.setLastOpInteracted(p);
-                menu.open(p);
-            }
-            e.setCancelled(true);
-            e.setDamage(0);
-        }
+    private void openInteractionMenu(final Player player, final Pet pet) {
+        if (player.getUniqueId().equals(pet.getOwner()))
+            pet.setLastInteractedWith(player);
+        if (player.isOp())
+            pet.setLastOpInteracted(player);
+
+        if (pet.isMount())
+            new MountInteractionMenu(pet, pet.getOwner()).open(player);
+        else
+            new PetInteractionMenu(pet, pet.getOwner()).open(player);
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -493,8 +457,7 @@ public class PetListener implements Listener {
 
         Entity ent = e.getRightClicked();
         Pet pet = Pet.getFromEntity(ent);
-        if (pet != null && pet.getOwner() != null &&
-                pet.getOwner().equals(p.getUniqueId())) {
+        if (pet != null && pet.isTamed() && p.getUniqueId().equals(pet.getOwner())) {
             PetOwnerInteractEvent event = new PetOwnerInteractEvent(pet);
             Utils.callEvent(event);
             if (event.isCancelled()) return;

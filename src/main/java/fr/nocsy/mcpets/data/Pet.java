@@ -1,6 +1,8 @@
 package fr.nocsy.mcpets.data;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 import lombok.Getter;
@@ -486,6 +488,11 @@ public class Pet {
         tamingProgress = Math.clamp(value, 0, 1);
     }
 
+    /** The last feed can reach 100% before the permission grant activates the pet. */
+    public boolean isTamed() {
+        return tamingProgress >= 1 && owner != null && getActivePetsForOwner(owner).contains(this);
+    }
+
     /**
      * Set the taming progress to the given value
      */
@@ -505,16 +512,16 @@ public class Pet {
             stopAI();
             final UUID tamer = owner;
             final ActiveMob mob = activeMob;
-            Utils.givePermissionAsync(tamer, permission).whenCompleteAsync((ignored, error) -> {
-                if (activeMob != mob || !tamer.equals(owner) || !isStillHere())
+            requestTamingPermission().whenCompleteAsync((ignored, error) -> {
+                if (activeMob != mob || !Objects.equals(tamer, owner) || !isStillHere() || tamingProgress < 1)
                     return;
 
-                final Player player = Bukkit.getPlayer(tamer);
+                final Player player = tamer == null ? null : Bukkit.getPlayer(tamer);
                 if (player == null) {
                     despawn(PetDespawnReason.OWNER_NOT_HERE);
                     return;
                 }
-                if (error != null || (checkPermission && !player.hasPermission(permission))) {
+                if (error != null || lacksSummonPermission(player)) {
                     if (error != null)
                         MCPets.getLog().log(Level.WARNING, "Could not grant the taming permission for " + id, error);
                     despawn(PetDespawnReason.DONT_HAVE_PERM);
@@ -526,6 +533,21 @@ public class Pet {
             AI();
             runTamingSkill(tamingProgressSkill);
         }
+    }
+
+    private CompletableFuture<Void> requestTamingPermission() {
+        if (owner == null || permission == null || permission.isBlank())
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Missing tamer or pet permission"));
+        try {
+            // Bound the wait without changing the permission provider's own future.
+            return Utils.givePermissionAsync(owner, permission).copy().orTimeout(30, TimeUnit.SECONDS);
+        } catch (final RuntimeException ex) {
+            return CompletableFuture.failedFuture(ex);
+        }
+    }
+
+    private boolean lacksSummonPermission(final Player player) {
+        return checkPermission && (permission == null || !player.hasPermission(permission));
     }
 
     private void finishTaming() {
@@ -1016,9 +1038,7 @@ public class Pet {
                     return;
                 }
 
-                final String permission = getInstance().getPermission();
-                if (tamingProgress >= 1 && getInstance().isCheckPermission() &&
-                        (permission == null || !p.hasPermission(permission))) {
+                if (tamingProgress >= 1 && lacksSummonPermission(p)) {
                     Debugger.send("§6[AiManager] : §cPet " + getId() + " despawned because the owner doesn't have permission");
                     getInstance().despawn(PetDespawnReason.DONT_HAVE_PERM);
                     stopAI();
@@ -1372,7 +1392,7 @@ public class Pet {
      * Set the specified entity riding on the pet
      */
     public boolean setMount(final Entity ent) {
-        if (ent == null) return false;
+        if (ent == null || !isTamed() || !isStillHere()) return false;
 
         final EntityMountPetEvent event = new EntityMountPetEvent(ent, this);
         final EntityMountEvent vanillaMountEvent = new EntityMountEvent(ent, activeMob.getEntity().getBukkitEntity());
