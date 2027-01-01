@@ -1,6 +1,8 @@
 package fr.nocsy.mcpets.data;
 
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 
 import lombok.Getter;
@@ -486,6 +488,11 @@ public class Pet {
         tamingProgress = Math.clamp(value, 0, 1);
     }
 
+    /** The last feed can reach 100% before the permission grant activates the pet. */
+    public boolean isTamed() {
+        return tamingProgress >= 1 && owner != null && getActivePetsForOwner(owner).contains(this);
+    }
+
     /**
      * Set the taming progress to the given value
      */
@@ -495,44 +502,75 @@ public class Pet {
         final PetTamingEvent event = new PetTamingEvent(this, value);
         Utils.callEvent(event);
 
-        if (!event.isCancelled()) {
-            // Starts following the tamer
+        if (event.isCancelled())
+            return;
+
+        tamingProgress = event.getTamingProgress();
+        if (event.isTamingComplete()) {
+            // A wild pet can follow its tamer before they earn the summon permission.
+            // Pause that AI until the grant is visible, then start the normal owned pet AI.
+            stopAI();
+            final UUID tamer = owner;
+            final ActiveMob mob = activeMob;
+            requestTamingPermission().whenCompleteAsync((ignored, error) -> {
+                if (activeMob != mob || !Objects.equals(tamer, owner) || !isStillHere() || tamingProgress < 1)
+                    return;
+
+                final Player player = tamer == null ? null : Bukkit.getPlayer(tamer);
+                if (player == null) {
+                    despawn(PetDespawnReason.OWNER_NOT_HERE);
+                    return;
+                }
+                if (error != null || lacksSummonPermission(player)) {
+                    if (error != null)
+                        MCPets.getLog().log(Level.WARNING, "Could not grant the taming permission for " + id, error);
+                    despawn(PetDespawnReason.DONT_HAVE_PERM);
+                    return;
+                }
+                finishTaming();
+            }, Bukkit.getScheduler().getMainThreadExecutor(MCPets.getInstance()));
+        } else {
             AI();
+            runTamingSkill(tamingProgressSkill);
+        }
+    }
 
-            tamingProgress = event.getTamingProgress();
+    private CompletableFuture<Void> requestTamingPermission() {
+        if (owner == null || permission == null || permission.isBlank())
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Missing tamer or pet permission"));
+        try {
+            // Bound the wait without changing the permission provider's own future.
+            return Utils.givePermissionAsync(owner, permission).copy().orTimeout(30, TimeUnit.SECONDS);
+        } catch (final RuntimeException ex) {
+            return CompletableFuture.failedFuture(ex);
+        }
+    }
 
-            // If taming is complete, then give the access to the owner
-            if (event.isTamingComplete()) {
-                // Set up the pet stats
-                setPetStats();
-                // Give the access
-                Utils.givePermission(owner, permission);
-                // Activate the pet in MCPets, coz so far it was just following the owner
-                changeActiveMobTo(activeMob, owner, true, PetDespawnReason.REPLACED);
+    private boolean lacksSummonPermission(final Player player) {
+        return checkPermission && (permission == null || !player.hasPermission(permission));
+    }
 
-                // Set the health at the top after taming
-                new BukkitRunnable() {
-                    @Override
-                    public void run() {
-                        petStats.refreshMaxHealth();
-                        petStats.setHealth(petStats.getCurrentLevel().getMaxHealth());
-                    }
-                }.runTaskLater(MCPets.getInstance(), 2L);
-                final Skill tamingOverSkillMM = Utils.getSkill(tamingOverSkill);
-                if (tamingOverSkillMM != null) {
-                    try {
-                        tamingOverSkillMM.execute(new SkillMetadataImpl(SkillTriggers.CUSTOM, activeMob, activeMob.getEntity()));
-                    } catch (final Exception ignored) {
-                    }
-                }
-            } else {
-                final Skill tamingProgressSkillMM = Utils.getSkill(tamingProgressSkill);
-                if (tamingProgressSkillMM != null) {
-                    try {
-                        tamingProgressSkillMM.execute(new SkillMetadataImpl(SkillTriggers.CUSTOM, activeMob, activeMob.getEntity()));
-                    } catch (final Exception ignored) {
-                    }
-                }
+    private void finishTaming() {
+        setPetStats();
+        changeActiveMobTo(activeMob, owner, true, PetDespawnReason.REPLACED);
+
+        if (petStats != null) {
+            Bukkit.getScheduler().runTaskLater(MCPets.getInstance(), () -> {
+                if (!isStillHere())
+                    return;
+                petStats.refreshMaxHealth();
+                petStats.setHealth(petStats.getCurrentLevel().getMaxHealth());
+            }, 2L);
+        }
+        runTamingSkill(tamingOverSkill);
+    }
+
+    private void runTamingSkill(final String skillName) {
+        final Skill skill = Utils.getSkill(skillName);
+        if (skill != null) {
+            try {
+                skill.execute(new SkillMetadataImpl(SkillTriggers.CUSTOM, activeMob, activeMob.getEntity()));
+            } catch (final Exception ignored) {
             }
         }
     }
@@ -686,35 +724,17 @@ public class Pet {
                 // Initialize the entity
                 final Entity ent;
                 try {
-                    // Spawn the mythicMobs
-                    // if it's autoride then we spawn it at the player's location so he can climb on it directly
-                    // Otherwise we spawn the pet around according to the noise
-                    if (autoRide) {
-                        // Reject mount spawns inside solid blocks — prevents the wall-clip exploit
-                        // where a mount is spawned in a wall to drag the rider through it.
-                        if (this.isMount() && !Utils.isLocationClearForMount(loc)) {
-                            Debugger.send("§cBlocked mount spawn inside a solid block for pet §6" + id + "§c (owner: " + owner + ").");
-                            final Player ownerPlayer = Bukkit.getPlayer(owner);
-                            if (ownerPlayer != null)
-                                Language.NOT_MOUNTABLE_HERE.sendMessage(ownerPlayer);
-                            despawn(PetDespawnReason.SPAWN_ISSUE);
-                            return BLOCKED;
-                        }
-                        ent = MCPets.getMythicMobs().getAPIHelper().spawnMythicMob(mythicMobName, loc);
-                    } else {
-                        Location spawnLoc = loc;
-                        if (bruise)
-                            spawnLoc = Utils.bruised(loc, getSpawnRange());
-                        if (this.isMount() && !Utils.isLocationClearForMount(spawnLoc)) {
-                            Debugger.send("§cBlocked mount spawn inside a solid block for pet §6" + id + "§c (owner: " + owner + ").");
-                            final Player ownerPlayer = Bukkit.getPlayer(owner);
-                            if (ownerPlayer != null)
-                                Language.NOT_MOUNTABLE_HERE.sendMessage(ownerPlayer);
-                            despawn(PetDespawnReason.SPAWN_ISSUE);
-                            return BLOCKED;
-                        }
-                        ent = MCPets.getMythicMobs().getAPIHelper().spawnMythicMob(mythicMobName, spawnLoc);
+                    // AutoRide always spawns the mount at the player's position.
+                    final Location spawnLoc = !autoRide && bruise ? Utils.bruised(loc, getSpawnRange()) : loc;
+                    if (isMount() && !Utils.isLocationClearForMount(spawnLoc)) {
+                        Debugger.send("§cNot enough room to spawn mount §6" + id + "§c (owner: " + owner + ").");
+                        final Player ownerPlayer = Bukkit.getPlayer(owner);
+                        if (ownerPlayer != null)
+                            Language.NOT_ENOUGH_MOUNT_SPACE.sendMessage(ownerPlayer);
+                        despawn(PetDespawnReason.CANCELLED);
+                        return BLOCKED;
                     }
+                    ent = MCPets.getMythicMobs().getAPIHelper().spawnMythicMob(mythicMobName, spawnLoc);
                 } catch (final NullPointerException | NoSuchElementException ex) {
                     // if there's been a problem, trigger a despawn
                     Debugger.send("§cMythicMob " + mythicMobName + " was not found.");
@@ -1018,8 +1038,7 @@ public class Pet {
                     return;
                 }
 
-                final String permission = getInstance().getPermission();
-                if (getInstance().isCheckPermission() && (permission == null || !p.hasPermission(permission))) {
+                if (tamingProgress >= 1 && lacksSummonPermission(p)) {
                     Debugger.send("§6[AiManager] : §cPet " + getId() + " despawned because the owner doesn't have permission");
                     getInstance().despawn(PetDespawnReason.DONT_HAVE_PERM);
                     stopAI();
@@ -1234,6 +1253,10 @@ public class Pet {
                 !removed;
     }
 
+    public boolean isCurrentMob(final Entity entity) {
+        return isStillHere() && activeMob.getEntity().getBukkitEntity().equals(entity);
+    }
+
     /**
      * Does the player have the access to the given pet ?
      */
@@ -1369,15 +1392,16 @@ public class Pet {
      * Set the specified entity riding on the pet
      */
     public boolean setMount(final Entity ent) {
-        if (ent == null) return false;
+        if (ent == null || !isTamed() || !isStillHere()) return false;
 
         final EntityMountPetEvent event = new EntityMountPetEvent(ent, this);
         final EntityMountEvent vanillaMountEvent = new EntityMountEvent(ent, activeMob.getEntity().getBukkitEntity());
         Utils.callEvent(vanillaMountEvent);
-        Utils.callEvent(event);
 
-        // We still return true as it's a normal situation, not linked to mounting point issue
-        if (event.isCancelled() || vanillaMountEvent.isCancelled()) return true;
+        // A cancelled ride has already been handled and does not mean a seat is missing.
+        if (vanillaMountEvent.isCancelled()) return true;
+        Utils.callEvent(event);
+        if (event.isCancelled()) return true;
 
         if (isStillHere()) {
             final UUID petUUID = activeMob.getEntity().getUniqueId();

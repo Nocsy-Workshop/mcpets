@@ -25,7 +25,7 @@ public class MountInteractionMenu {
 
     public MountInteractionMenu(final Pet pet, final UUID owner) {
         // If the taming is incomplete then there is no mount menu available
-        if (pet.getTamingProgress() < 1) {
+        if (!pet.isTamed()) {
             inventory = null;
             return;
         }

@@ -6,6 +6,7 @@ import com.ticxo.modelengine.api.model.ModeledEntity;
 import com.ticxo.modelengine.api.model.bone.BoneBehaviorTypes;
 import com.ticxo.modelengine.api.model.bone.ModelBone;
 import com.ticxo.modelengine.api.model.bone.manager.MountManager;
+import com.ticxo.modelengine.api.model.bone.type.Mount;
 import com.ticxo.modelengine.api.model.bone.type.NameTag;
 import com.ticxo.modelengine.api.mount.controller.MountControllerType;
 import fr.nocsy.mcpets.data.Pet;
@@ -16,6 +17,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.ConcurrentModificationException;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -70,7 +72,21 @@ public class ModelEngineModeler implements AbstractModeler {
         if (mountManager == null)
             return;
 
-        mountManager.dismountRider(rider);
+        final Mount seat = mountManager.getDriver() == rider ? mountManager.getDriverBone() : null;
+        final boolean seated = seat != null && seat.getPassengers().contains(rider);
+        try {
+            mountManager.dismountRider(rider);
+        } catch (final ConcurrentModificationException ex) {
+            // ModelEngine R4.1.1 can fail while updating passengers after emptying the
+            // seat but before releasing its driver. Retry only that partial dismount once.
+            if (!seated || mountManager.getDriver() != rider || mountManager.getDriverBone() != seat
+                    || !seat.getPassengers().isEmpty())
+                throw ex;
+
+            mountManager.dismountRider(rider);
+            if (mountManager.getDriver() == rider)
+                throw ex;
+        }
     }
 
     @Override
