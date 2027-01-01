@@ -336,7 +336,12 @@ public class Utils {
      * Give permission async, returning a future that completes once LuckPerms has applied the change.
      */
     public static CompletableFuture<Void> givePermissionAsync(final UUID uuid, final String permission) {
-        return PermsUtils.givePermissionAsync(uuid, permission);
+        if (MCPets.getLuckPerms() != null)
+            return PermsUtils.givePermissionAsync(uuid, permission);
+
+        // Keep the session-only grant usable without loading LuckPerms API classes.
+        givePermission(uuid, permission);
+        return CompletableFuture.completedFuture(null);
     }
 
     /**
