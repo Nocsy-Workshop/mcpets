@@ -21,7 +21,7 @@ public class MountWallClipListener implements Listener {
 
     private static final double MAX_SEAT_DIP = 1.0 / 8.0;
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onMount(final EntityMountEvent event) {
         if (!(event.getEntity() instanceof final Player player))
             return;
@@ -33,14 +33,18 @@ public class MountWallClipListener implements Listener {
 
         final Location start = player.getLocation();
         final BoundingBox before = player.getBoundingBox();
-        if (!Utils.isMountSpaceClear(start.getWorld(), before))
+        // Space may have changed since the mount spawned, especially during the AutoRide delay.
+        if (!Utils.isMountSpaceClear(start.getWorld(), before)) {
+            event.setCancelled(true);
+            Language.NOT_ENOUGH_MOUNT_SPACE.sendMessage(player);
             return;
+        }
 
         Bukkit.getScheduler().runTaskLater(MCPets.getInstance(), () -> {
             if (!player.isOnline() || player.isDead() || player.getWorld() != start.getWorld())
                 return;
             // The mount attempt may have been denied, or the player may already have left.
-            if (!pet.isStillHere() || !mount.getUniqueId().equals(pet.getActiveMob().getEntity().getUniqueId()) ||
+            if (!pet.isCurrentMob(mount) ||
                     (!mount.equals(player.getVehicle()) && !pet.hasMount(player)))
                 return;
 

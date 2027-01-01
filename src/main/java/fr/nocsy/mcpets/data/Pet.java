@@ -1233,6 +1233,10 @@ public class Pet {
                 !removed;
     }
 
+    public boolean isCurrentMob(final Entity entity) {
+        return isStillHere() && activeMob.getEntity().getBukkitEntity().equals(entity);
+    }
+
     /**
      * Does the player have the access to the given pet ?
      */
@@ -1373,10 +1377,11 @@ public class Pet {
         final EntityMountPetEvent event = new EntityMountPetEvent(ent, this);
         final EntityMountEvent vanillaMountEvent = new EntityMountEvent(ent, activeMob.getEntity().getBukkitEntity());
         Utils.callEvent(vanillaMountEvent);
-        Utils.callEvent(event);
 
-        // We still return true as it's a normal situation, not linked to mounting point issue
-        if (event.isCancelled() || vanillaMountEvent.isCancelled()) return true;
+        // A cancelled ride has already been handled and does not mean a seat is missing.
+        if (vanillaMountEvent.isCancelled()) return true;
+        Utils.callEvent(event);
+        if (event.isCancelled()) return true;
 
         if (isStillHere()) {
             final UUID petUUID = activeMob.getEntity().getUniqueId();
