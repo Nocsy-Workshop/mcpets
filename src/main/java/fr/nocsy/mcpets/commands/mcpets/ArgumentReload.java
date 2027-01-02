@@ -6,7 +6,7 @@ import fr.nocsy.mcpets.commands.AArgument;
 import fr.nocsy.mcpets.data.Pet;
 import fr.nocsy.mcpets.data.config.FormatArg;
 import fr.nocsy.mcpets.data.config.Language;
-import fr.nocsy.mcpets.data.sql.PlayerData;
+import fr.nocsy.mcpets.data.sql.PetAutoSave;
 import org.bukkit.command.CommandSender;
 
 public class ArgumentReload extends AArgument {
@@ -22,7 +22,7 @@ public class ArgumentReload extends AArgument {
 
     @Override
     public void commandEffect() {
-        PlayerData.saveDB();
+        PetAutoSave.flush();
         MCPets.loadConfigs();
         Language.RELOAD_SUCCESS.sendMessage(sender);
         Language.HOW_MANY_PETS_LOADED.sendMessageFormatted(sender, new FormatArg("%numberofpets%", Integer.toString(Pet.getObjectPets().size())));

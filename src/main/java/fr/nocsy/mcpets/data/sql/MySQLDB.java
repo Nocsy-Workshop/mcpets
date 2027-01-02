@@ -29,6 +29,12 @@ public class MySQLDB {
         this.db = db;
     }
 
+    boolean matches(GlobalConfig config) {
+        return user.equals(config.getMySQL_USER()) && pass.equals(config.getMySQL_PASSWORD())
+                && ip.equals(config.getMySQL_HOST()) && port.equals(config.getMySQL_PORT())
+                && db.equals(config.getMySQL_DB());
+    }
+
     public boolean init() {
         if (this.user == null || this.pass == null || this.ip == null || this.port == null || this.db == null) {
             MCPets.getInstance().getLogger().severe("Missing SQL parameter.");
@@ -103,6 +109,20 @@ public class MySQLDB {
         return set;
     }
 
+    private static void bind(PreparedStatement statement, Object[] params) throws SQLException {
+        for (int i = 0; i < params.length; i++) {
+            statement.setObject(i + 1, params[i]);
+        }
+    }
+
+    int update(String sql, Object... params) throws SQLException {
+        ensureConnection();
+        try (PreparedStatement statement = sqlCon.prepareStatement(sql)) {
+            bind(statement, params);
+            return statement.executeUpdate();
+        }
+    }
+
     public ResultSet preparedQuery(String sql, Object... params) {
         if (!GlobalConfig.getInstance().isDatabaseSupport())
             return null;
@@ -114,9 +134,7 @@ public class MySQLDB {
         ResultSet set = null;
         try {
             PreparedStatement pstmt = this.sqlCon.prepareStatement(sql);
-            for (int i = 0; i < params.length; i++) {
-                pstmt.setObject(i + 1, params[i]);
-            }
+            bind(pstmt, params);
             if (sql.trim().toLowerCase().startsWith("select")) {
                 set = pstmt.executeQuery();
                 closeStat(pstmt);

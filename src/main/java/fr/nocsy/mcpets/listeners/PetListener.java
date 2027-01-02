@@ -37,7 +37,6 @@ import fr.nocsy.mcpets.data.livingpets.PetFood;
 import fr.nocsy.mcpets.data.config.GlobalConfig;
 import fr.nocsy.mcpets.events.EntityMountPetEvent;
 import fr.nocsy.mcpets.data.flags.DismountPetFlag;
-import fr.nocsy.mcpets.data.inventories.PetInventory;
 import fr.nocsy.mcpets.velocity.VelocitySyncManager;
 import fr.nocsy.mcpets.events.PetOwnerInteractEvent;
 import fr.nocsy.mcpets.data.inventories.PetInteractionMenu;
@@ -118,8 +117,8 @@ public class PetListener implements Listener {
         Map<String, String> activeSkinIds = new HashMap<>();
 
         // Create a copy to avoid ConcurrentModificationException when despawning modifies the list
-        List<Pet> pets = Pet.getActivePetsForOwner(uuid);
-        for (Pet pet : new ArrayList<>(pets)) {
+        List<Pet> pets = new ArrayList<>(Pet.getActivePetsForOwner(uuid));
+        for (Pet pet : pets) {
             // Capture skin data before despawn clears it
             PetSkin activeSkin = pet.getActiveSkin();
             pet.despawn(PetDespawnReason.DISCONNECTION);
@@ -135,7 +134,6 @@ public class PetListener implements Listener {
                     PlayerData pd = PlayerData.get(uuid);
                     if (pd != null) {
                         pd.setLastActivePet(encoded);
-                        pd.save();
                     }
                 }
             }
@@ -153,16 +151,14 @@ public class PetListener implements Listener {
                         () -> Databases.clearActivePet(uuid));
             }
         }
-        if (pets.isEmpty() && GlobalConfig.getInstance().isSpawnPetAfterServerRestart()) {
+        if (activePetIds.isEmpty() && GlobalConfig.getInstance().isSpawnPetAfterServerRestart()) {
             PlayerData pd = PlayerData.get(uuid);
             if (pd != null) {
                 pd.setLastActivePet("");
-                pd.save();
             }
         }
-        // Clean up player caches from memory to prevent memory leak
-        PlayerData.remove(p.getUniqueId());
-        PetInventory.removePlayer(p.getUniqueId());
+        // Persist the final state even when restoring the active pet is disabled.
+        PlayerData.disconnect(uuid);
     }
 
 
@@ -172,10 +168,9 @@ public class PetListener implements Listener {
         UUID uuid = p.getUniqueId();
 
         Bukkit.getScheduler().runTaskLater(MCPets.getInstance(), () -> {
-            if (GlobalConfig.getInstance().isDatabaseSupport()) {
-                PlayerData.reloadAll(uuid);
-            }
-
+            // DatabaseRefreshListener loaded this player at join. Reloading here
+            // would replace changes made during the first second of play.
+            if (!p.isOnline()) return;
             if (GlobalConfig.getInstance().isVelocityEnabled()
                     && GlobalConfig.getInstance().isDatabaseSupport()) {
 

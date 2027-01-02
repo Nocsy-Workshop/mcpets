@@ -7,7 +7,6 @@ import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.concurrent.CompletableFuture;
 
 import com.google.common.collect.Lists;
 
@@ -27,6 +26,7 @@ import io.lumine.mythic.core.skills.CustomComponentRegistry;
 import fr.nocsy.mcpets.data.Pet;
 import fr.nocsy.mcpets.data.PetSkin;
 import fr.nocsy.mcpets.data.sql.Databases;
+import fr.nocsy.mcpets.data.sql.PetAutoSave;
 import fr.nocsy.mcpets.data.sql.PlayerData;
 import fr.nocsy.mcpets.data.config.PetConfig;
 import fr.nocsy.mcpets.commands.CommandHandler;
@@ -34,7 +34,6 @@ import fr.nocsy.mcpets.data.editor.EditorItems;
 import fr.nocsy.mcpets.data.flags.FlagsManager;
 import fr.nocsy.mcpets.modeler.AbstractModeler;
 import fr.nocsy.mcpets.listeners.EventListener;
-import fr.nocsy.mcpets.data.livingpets.PetStats;
 import fr.nocsy.mcpets.data.config.GlobalConfig;
 import fr.nocsy.mcpets.data.config.PetFoodConfig;
 import fr.nocsy.mcpets.data.config.CategoryConfig;
@@ -75,37 +74,50 @@ public class MCPets extends JavaPlugin {
     private static final String prefix = "§8[§»";
 
     public static void loadConfigs() {
+        PetAutoSave.stop();
+        GlobalConfig config = GlobalConfig.getInstance();
+        boolean wasUsingDatabase = config.isDatabaseSupport();
         ItemsListConfig.getInstance().init();
         PetFoodConfig.getInstance().init();
-        GlobalConfig.getInstance().init();
+        config.init();
         LanguageConfig.getInstance().init();
         BlacklistConfig.getInstance().init();
         PetConfig.loadPets(AbstractConfig.getPath() + "Pets/", true);
         CategoryConfig.load(AbstractConfig.getPath() + "Categories/", true);
 
-        // Run DB initialization asynchronously to avoid freezing the main thread.
-        // Tasks that depend on isDatabaseSupport() being correctly set (autosave scheduler,
-        // Velocity init) must run AFTER this completes — see scheduleDbDependentTasks().
-        Bukkit.getScheduler().runTaskAsynchronously(instance, () -> {
+        boolean sameDatabase = Databases.usesCurrentSettings();
+        boolean leavingDatabase = wasUsingDatabase && !sameDatabase;
+        // YAML may be in use because a previous SQL connection failed.
+        boolean tryingDatabase = !wasUsingDatabase && !config.isDisableMySQL();
+        if (leavingDatabase || tryingDatabase) {
+            // Never copy one backend's cached players into another backend on reload.
+            PlayerData.clearStorageCache();
+        }
+        if (config.isDisableMySQL()) {
+            // This rebuilds inventory objects from the in-memory YAML configuration.
+            // Finish before the reload command returns and players can edit them.
             Databases.init();
             PlayerData.initAll();
-            // Hop back to main thread for tasks that must schedule on the main scheduler
-            Bukkit.getScheduler().runTask(instance, MCPets::scheduleDbDependentTasks);
-        });
+            scheduleDbDependentTasks();
+        } else if (sameDatabase) {
+            // Re-reading SQL after a normal config reload could overwrite newer
+            // in-game changes made while the query was running.
+            scheduleDbDependentTasks();
+        } else {
+            Bukkit.getScheduler().runTaskAsynchronously(instance, () -> {
+                if (Databases.init()) PlayerData.initAll();
+                Bukkit.getScheduler().runTask(instance, MCPets::scheduleDbDependentTasks);
+            });
+        }
 
         for (final EditorItems item : EditorItems.values()) {
             item.refreshData();
         }
     }
 
-    /**
-     * Tasks that depend on the DB connection state being known (isDatabaseSupport()).
-     * Called from the async DB init path so that PetStats.saveStats() picks the correct
-     * sync/async branch — otherwise a sync YAML autosave gets scheduled while DB init is
-     * still pending, then runs heavy MySQL writes on the main thread once DB connects.
-     */
+    /** Start autosave and Velocity sync after storage initialization. */
     private static void scheduleDbDependentTasks() {
-        PetStats.saveStats();
+        PetAutoSave.start();
         if (GlobalConfig.getInstance().isVelocityEnabled()) {
             VelocitySyncManager.init();
             getLog().info("[MCPets] : Velocity sync enabled.");
@@ -159,8 +171,6 @@ public class MCPets extends JavaPlugin {
 
         Bukkit.getScheduler().runTask(this, () -> {
             loadConfigs();
-            // PetStats.saveStats() and VelocitySyncManager.init() are scheduled inside
-            // loadConfigs() once async DB init completes — see scheduleDbDependentTasks()
 
             // Register the placeholders
             componentRegistry = new CustomComponentRegistry(instance, Lists.newArrayList());
@@ -191,9 +201,10 @@ public class MCPets extends JavaPlugin {
             modeler.unregisterListeners();
         }
 
-        // Run all DB saves on a separate thread to avoid freezing the main thread
-        final CompletableFuture<Void> saveFuture = CompletableFuture.runAsync(() -> {
-            PetStats.saveAll();
+        // The final save also reads living pets and inventories. Finish it before
+        // unloading the plugin, even if a scheduled cycle was still in progress.
+        try {
+            PetAutoSave.flush();
 
             // Save all active pets to DB before clearing them so that a server restart
             // does not wipe the mcpets_active_pet records — players rejoin with their pet intact.
@@ -222,18 +233,12 @@ public class MCPets extends JavaPlugin {
                     Databases.saveActivePet(entry.getKey(), ids, skinIds);
                 }
             }
-        });
-
-        FlagsManager.stopFlags();
-        VelocitySyncManager.shutdown();
-
-        // Wait for DB saves to complete before cleaning up
-        try {
-            saveFuture.join();
         } catch (final Exception e) {
             getLog().log(Level.SEVERE, "Error saving data on disable", e);
         }
 
+        FlagsManager.stopFlags();
+        VelocitySyncManager.shutdown();
         Pet.clearPets();
         Databases.closeConnection();
     }

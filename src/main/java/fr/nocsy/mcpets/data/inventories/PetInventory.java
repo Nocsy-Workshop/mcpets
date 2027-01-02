@@ -3,10 +3,9 @@ package fr.nocsy.mcpets.data.inventories;
 import fr.nocsy.mcpets.MCPets;
 import fr.nocsy.mcpets.data.Pet;
 import fr.nocsy.mcpets.data.config.FormatArg;
-import fr.nocsy.mcpets.data.config.GlobalConfig;
 import fr.nocsy.mcpets.data.config.Language;
+import fr.nocsy.mcpets.data.livingpets.PetStats;
 import fr.nocsy.mcpets.data.sql.PlayerData;
-import fr.nocsy.mcpets.data.sql.PlayerDataNoDatabase;
 import fr.nocsy.mcpets.utils.BukkitSerialization;
 import lombok.Getter;
 import org.bukkit.entity.Player;
@@ -122,6 +121,9 @@ public class PetInventory {
         if (pet == null)
             return null;
 
+        // The saved level determines the slot count. Resolving the owner lazily
+        // here would re-enter the player file that is currently being loaded.
+        pet.setPetStats(PetStats.get(petId, owner));
         if (pet.getInventorySize() <= 0)
             return null;
 
@@ -168,15 +170,7 @@ public class PetInventory {
      */
     public void close(Player p) {
         p.setMetadata("MCPets;petInventory", new FixedMetadataValue(MCPets.getInstance(), null));
-        new BukkitRunnable() {
-            @Override
-            public void run() {
-                if (!GlobalConfig.getInstance().isDatabaseSupport())
-                    PlayerDataNoDatabase.get(p.getUniqueId()).save();
-                else
-                    PlayerData.saveDB();
-            }
-        }.runTaskAsynchronously(MCPets.getInstance());
+        PlayerData.get(p.getUniqueId()).saveAfterInventoryClose();
     }
 
     /**

@@ -37,24 +37,53 @@ public class BukkitSerialization {
      * @return Base64 string of the items.
      */
     public static String itemStackArrayToBase64(ItemStack[] items) throws IllegalStateException {
-        try {
-            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-            BukkitObjectOutputStream dataOutput = new BukkitObjectOutputStream(outputStream);
+        return new InventoryEncoder(items).encode(false);
+    }
 
-            // Write the size of the inventory
-            dataOutput.writeInt(items.length);
+    /** Encode the existing stream format a stack at a time, on the server thread. */
+    public static final class InventoryEncoder {
+        private final ItemStack[] items;
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final BukkitObjectOutputStream output;
+        private int slot;
 
-            // Save every element in the list
-            for (ItemStack item : items) {
-                dataOutput.writeObject(item);
+        private InventoryEncoder(ItemStack[] items) {
+            this.items = items;
+            try {
+                output = new BukkitObjectOutputStream(bytes);
+                output.writeInt(items.length);
+            } catch (IOException ex) {
+                throw new IllegalStateException("Unable to save item stacks.", ex);
             }
-
-            // Serialize that array
-            dataOutput.close();
-            return Base64Coder.encodeLines(outputStream.toByteArray());
         }
-        catch (Exception e) {
-            throw new IllegalStateException("Unable to save item stacks.", e);
+
+        /** Copy all slots together so moving an item between ticks cannot duplicate it. */
+        public static InventoryEncoder snapshot(Inventory inventory) {
+            ItemStack[] contents = new ItemStack[inventory.getSize()];
+            for (int i = 0; i < contents.length; i++) {
+                ItemStack item = inventory.getItem(i);
+                if (item != null) contents[i] = item.clone();
+            }
+            return new InventoryEncoder(contents);
+        }
+
+        /** Write at most one nonempty stack. Return null until the snapshot is complete. */
+        public String encodeNext() {
+            return encode(true);
+        }
+
+        private String encode(boolean incremental) {
+            try {
+                while (slot < items.length) {
+                    ItemStack item = items[slot++];
+                    output.writeObject(item);
+                    if (incremental && item != null && slot < items.length) return null;
+                }
+                output.close();
+                return Base64Coder.encodeLines(bytes.toByteArray());
+            } catch (IOException ex) {
+                throw new IllegalStateException("Unable to save item stacks.", ex);
+            }
         }
     }
 
@@ -69,25 +98,7 @@ public class BukkitSerialization {
      * @return Base64 string of the provided inventory
      */
     public static String toBase64(Inventory inventory) throws IllegalStateException {
-        try {
-            ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
-            BukkitObjectOutputStream dataOutput = new BukkitObjectOutputStream(outputStream);
-
-            // Write the size of the inventory
-            dataOutput.writeInt(inventory.getSize());
-
-            // Save every element in the list
-            for (int i = 0; i < inventory.getSize(); i++) {
-                dataOutput.writeObject(inventory.getItem(i));
-            }
-
-            // Serialize that array
-            dataOutput.close();
-            return Base64Coder.encodeLines(outputStream.toByteArray());
-        }
-        catch (Exception e) {
-            throw new IllegalStateException("Unable to save item stacks.", e);
-        }
+        return itemStackArrayToBase64(inventory.getContents());
     }
 
     /**
