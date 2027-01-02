@@ -2,12 +2,10 @@ package fr.nocsy.mcpets.listeners;
 
 import fr.nocsy.mcpets.data.config.GlobalConfig;
 import fr.nocsy.mcpets.data.sql.Databases;
-import fr.nocsy.mcpets.data.sql.PlayerData;
 import fr.nocsy.mcpets.events.PetLevelUpEvent;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 
 import java.util.UUID;
 
@@ -47,16 +45,6 @@ public class DatabaseRefreshListener implements Listener {
         if (GlobalConfig.getInstance().isDatabaseSupport()) {
             UUID owner = e.getPet().getOwner();
             if (owner != null) {
-                Databases.savePlayerData(owner);
-            }
-        }
-    }
-
-    @EventHandler
-    public void saveDB(PlayerQuitEvent e) {
-        if (GlobalConfig.getInstance().isDatabaseSupport()) {
-            UUID owner = e.getPlayer().getUniqueId();
-            if (PlayerData.isRegistered(owner)) {
                 Databases.savePlayerData(owner);
             }
         }

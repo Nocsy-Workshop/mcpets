@@ -12,6 +12,8 @@ import java.util.UUID;
 
 public class PetStatsSerializer {
 
+    private static final Gson GSON = new Gson();
+
     @Getter
     // Reference to the actual pet
     private String petId;
@@ -73,7 +75,7 @@ public class PetStatsSerializer {
      * Get the JSON representation of the pet stats
      */
     public String JSONformatted() {
-        return new Gson().toJson(this);
+        return GSON.toJson(this);
     }
 
     /**
@@ -92,6 +94,6 @@ public class PetStatsSerializer {
         String decoded = new String(Base64.getDecoder().decode(serialized.getBytes()));
         if (decoded.isEmpty())
             return null;
-        return new Gson().fromJson(decoded, PetStatsSerializer.class);
+        return GSON.fromJson(decoded, PetStatsSerializer.class);
     }
 }

@@ -3,7 +3,9 @@ package fr.nocsy.mcpets.data.livingpets;
 import java.util.List;
 import java.util.UUID;
 import java.util.ArrayList;
-import java.util.stream.Collectors;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import lombok.Getter;
 import lombok.Setter;
@@ -15,7 +17,7 @@ import fr.nocsy.mcpets.MCPets;
 import fr.nocsy.mcpets.data.Pet;
 import fr.nocsy.mcpets.utils.Utils;
 import fr.nocsy.mcpets.utils.PetTimer;
-import fr.nocsy.mcpets.data.sql.Databases;
+import fr.nocsy.mcpets.data.sql.PetAutoSave;
 import fr.nocsy.mcpets.data.sql.PlayerData;
 import fr.nocsy.mcpets.utils.debug.Debugger;
 import fr.nocsy.mcpets.data.config.GlobalConfig;
@@ -356,18 +358,12 @@ public class PetStats {
         return serializer.buildStats();
     }
 
-    /**
-     * Save the stats in the database
-     * Runs async for SQL, runs sync otherwise coz YAML doesn't support async
-     */
+    /** Save all data for this pet's owner. */
     public void save() {
-        if (GlobalConfig.getInstance().isDatabaseSupport()) {
-            PlayerData.saveDB();
-            return;
-        }
-
-        PlayerData pd = PlayerData.get(pet.getOwner());
-        if (pd != null) pd.save();
+        UUID owner = pet.getOwner();
+        PlayerData data = GlobalConfig.getInstance().isDatabaseSupport()
+                ? PlayerData.getIfLoaded(owner) : PlayerData.get(owner);
+        if (data != null) data.save();
     }
 
     /**
@@ -384,115 +380,60 @@ public class PetStats {
 
     //------------ Static code -------------//
 
-    private static List<PetStats> petStatsList = new ArrayList<>();
+    // Keep registration order within an owner. SQL loads can replace an owner's
+    // records while the scheduler is taking a copy, so guard registry operations only.
+    private static final Map<UUID, Map<String, PetStats>> byOwner = new HashMap<>();
 
-    public static List<PetStats> getPetStats(UUID owner) {
-        return petStatsList.stream()
-                .filter(petStats -> petStats.getPet().getOwner().equals(owner))
-                .collect(Collectors.toList());
+    public static synchronized List<PetStats> getPetStats(UUID owner) {
+        Map<String, PetStats> pets = byOwner.get(owner);
+        return pets == null ? new ArrayList<>() : new ArrayList<>(pets.values());
     }
 
-    /**
-     * Remove the pet stats corresponding to the given pet id
-     */
-    public static void remove(String petId) {
-        petStatsList.removeIf(petStats -> petStats.getPet().getId().equals(petId));
+    public static synchronized void remove(String petId) {
+        byOwner.values().removeIf(pets -> {
+            pets.remove(petId);
+            return pets.isEmpty();
+        });
     }
 
-
-    /**
-     * Remove the pet stats corresponding to the given player
-     */
-    public static void remove(UUID owner) {
-        petStatsList.removeIf(stat -> stat.getPet().getOwner().equals(owner));
+    public static synchronized void remove(UUID owner) {
+        byOwner.remove(owner);
     }
 
-    /**
-     * Remove the pet stats corresponding to the given pet and owner
-     */
-    public static void remove(String petId, UUID owner) {
-        petStatsList.removeIf(stat ->
-                stat.getPet().getOwner().equals(owner)
-                        && stat.getPet().getId().equals(petId));
+    public static synchronized void remove(String petId, UUID owner) {
+        Map<String, PetStats> pets = byOwner.get(owner);
+        if (pets == null) return;
+        pets.remove(petId);
+        if (pets.isEmpty()) byOwner.remove(owner);
     }
 
-    /**
-     * Save all the pet stats in the DB
-     */
+    /** Explicit bulk save for callers of the existing API. */
     public static void saveAll() {
-        if (GlobalConfig.getInstance().isDatabaseSupport()) {
-            PlayerData.saveDB();
-            return;
-        }
-
-        new ArrayList<>(petStatsList).forEach(PetStats::save);
+        PlayerData.saveDB();
     }
 
-    /**
-     * Save all pet stats asynchronously on a regular time period
-     */
+    /** Start or replace the configured autosave timer. */
     public static void saveStats() {
-        // Get the auto save delay (in seconds) and transform it into ticks
-        long delay = (long) GlobalConfig.getInstance().getAutoSave() * 20;
-
-        // If the delay is negative, disable the autosave
-        if (delay <= 0) return;
-
-        // Runs Async if it's a SQL, sync if not coz YAML doesn't support Async
-        if (GlobalConfig.getInstance().isDatabaseSupport()) {
-            // TODO: For now, we make the AutoSave only saving the connected players for MySQL users
-            Bukkit.getScheduler().runTaskTimerAsynchronously(MCPets.getInstance(), () -> {
-                for (Player p : Bukkit.getOnlinePlayers()) {
-                    Databases.savePlayerData(p.getUniqueId());
-                }
-            }, delay, delay);
-            return;
-        }
-
-        Bukkit.getScheduler().runTaskTimer(MCPets.getInstance(), () ->
-                new ArrayList<>(petStatsList).forEach(PetStats::save), delay, delay);
+        PetAutoSave.start();
     }
 
-
-    /**
-     * Find the pet stats corresponding to the pet and the defined owner if registered
-     * returns null if nothing is found
-     */
-    public static PetStats get(String petId, UUID owner) {
-        return petStatsList.stream()
-                .filter(stat -> stat.getPet().getId().equals(petId) &&
-                        stat.getPet().getOwner().equals(owner))
-                .findFirst().orElse(null);
+    public static synchronized PetStats get(String petId, UUID owner) {
+        Map<String, PetStats> pets = byOwner.get(owner);
+        return pets == null ? null : pets.get(petId);
     }
 
-    /**
-     * Register a pet stats
-     */
-    public static boolean register(PetStats petStats) {
-        // If there is no pet nor owner, we can not do the sanity check, so we don't register it
-        if (petStats.getPet() == null || petStats.getPet().getOwner() == null) {
-            return false;
-        }
+    public static synchronized boolean register(PetStats stats) {
+        Pet pet = stats.getPet();
+        if (pet == null || pet.getOwner() == null) return false;
 
-        // If the pet stats is already registered, then we overwrite the previous one
-        if (get(petStats.getPet().getId(), petStats.getPet().getOwner()) != null) {
-            petStatsList.remove(get(petStats.getPet().getId(), petStats.getPet().getOwner()));
-        }
-
-        // We register the pet stats if we found no matches for the same pet
-        // and the same owner in the current registration
-        petStatsList.add(petStats);
+        Map<String, PetStats> pets = byOwner.computeIfAbsent(pet.getOwner(), key -> new LinkedHashMap<>());
+        pets.remove(pet.getId());
+        pets.put(pet.getId(), stats);
         return true;
     }
 
-    /**
-     * Get the first pet stats for which the timer is currently running
-     * Useful only in one case but better put it here
-     */
     public static PetStats getPetStatsOnRespawnTimerRunning(UUID uuid) {
-        return petStatsList.stream().filter(petStats ->
-                petStats.getPet().getOwner().equals(uuid)
-                        && petStats.isRespawnTimerRunning()).findFirst().orElse(null);
+        return getPetStats(uuid).stream().filter(PetStats::isRespawnTimerRunning).findFirst().orElse(null);
     }
 
     /**
