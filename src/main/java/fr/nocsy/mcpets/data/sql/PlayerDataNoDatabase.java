@@ -1,15 +1,28 @@
 package fr.nocsy.mcpets.data.sql;
 
+import fr.nocsy.mcpets.MCPets;
 import fr.nocsy.mcpets.data.config.AbstractConfig;
 import fr.nocsy.mcpets.data.inventories.PetInventory;
 import fr.nocsy.mcpets.data.livingpets.PetStats;
 import lombok.Getter;
 import lombok.Setter;
+import org.bukkit.Bukkit;
+import org.bukkit.configuration.file.YamlConfiguration;
 
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+import java.util.logging.Level;
 
 public class PlayerDataNoDatabase extends AbstractConfig {
 
@@ -34,13 +47,7 @@ public class PlayerDataNoDatabase extends AbstractConfig {
     }
 
     public static PlayerDataNoDatabase get(UUID owner) {
-        if (cacheMap.containsKey(owner))
-            return cacheMap.get(owner);
-        else {
-            PlayerDataNoDatabase pdn = new PlayerDataNoDatabase(owner);
-            cacheMap.put(owner, pdn);
-            return pdn;
-        }
+        return cacheMap.computeIfAbsent(owner, PlayerDataNoDatabase::new);
     }
 
     public void init() {
@@ -58,44 +65,113 @@ public class PlayerDataNoDatabase extends AbstractConfig {
         reload();
     }
 
+    private volatile long revision;
+    private volatile long blockedRevision = -1;
+
+    boolean wasBlocked() {
+        return blockedRevision == revision;
+    }
+
     @Override
     public void save() {
+        PlayerData.captureInventories(uuid, mapOfRegisteredInventories);
+        prepareSave(PlayerData.Snapshot.capture(uuid, mapOfRegisteredNames, mapOfRegisteredInventories,
+                lastActivePet)).run();
+    }
 
-        ArrayList<String> serializedNamesMap = new ArrayList<>();
+    static void evict(UUID uuid) {
+        cacheMap.computeIfPresent(uuid, (key, file) -> {
+            synchronized (file) {
+                file.revision++;
+            }
+            return null;
+        });
+    }
 
-        for (String id : mapOfRegisteredNames.keySet()) {
-            String name = mapOfRegisteredNames.get(id);
-            String seria = id + ";" + name;
-            serializedNamesMap.add(seria);
+    private static final Set<String> PLAYER_KEYS = Set.of("Names", "Inventories", "PetStats", "LastActivePet");
+
+    private static List<String> entries(Map<String, String> values) {
+        return values.entrySet().stream().map(entry -> entry.getKey() + ";" + entry.getValue()).toList();
+    }
+
+    synchronized Runnable prepareSave(PlayerData.Snapshot snapshot) {
+        getConfig().set("Names", entries(snapshot.names()));
+        getConfig().set("Inventories", entries(snapshot.inventories()));
+        getConfig().set("PetStats", snapshot.stats());
+        getConfig().set("LastActivePet", snapshot.lastActivePet());
+
+        Supplier<String> yaml = detachedYaml();
+        Path target = Path.of(getFullPath());
+        long version = ++revision;
+        return () -> {
+            if (version == revision) write(target, yaml.get(), version);
+        };
+    }
+
+    private Supplier<String> detachedYaml() {
+        var source = getConfig();
+        var keys = source.getKeys(false);
+        if (!PLAYER_KEYS.containsAll(keys)) {
+            // Unknown sections can contain live Bukkit objects. Keep them on this thread.
+            String yaml = source.saveToString();
+            return () -> yaml;
         }
 
-        getConfig().set("Names", serializedNamesMap);
+        // Only immutable lists and strings go into this private configuration.
+        YamlConfiguration copy = new YamlConfiguration();
+        copy.options().setHeader(source.options().getHeader());
+        copy.options().setFooter(source.options().getFooter());
+        for (String key : keys) {
+            copy.set(key, source.get(key));
+            copy.setComments(key, source.getComments(key));
+            copy.setInlineComments(key, source.getInlineComments(key));
+        }
+        return copy::saveToString;
+    }
 
-        ArrayList<String> serializedInventoriesMap = new ArrayList<>();
-        mapOfRegisteredInventories.clear();
-        if (PetInventory.getPetInventories().containsKey(uuid)) {
-            HashMap<String, PetInventory> inventories = PetInventory.getPetInventories().get(uuid);
-            for (String petId : inventories.keySet()) {
-                mapOfRegisteredInventories.put(petId, inventories.get(petId).serialize());
-                String seriaInv = mapOfRegisteredInventories.get(petId);
-                String seria = petId + ";" + seriaInv;
-                serializedInventoriesMap.add(seria);
+    private void write(Path target, String yaml, long version) {
+        try {
+            Path temp = Files.createTempFile(target.getParent(), target.getFileName().toString(), ".tmp");
+            try {
+                Files.writeString(temp, yaml);
+                replaceFile(temp, target, version);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } catch (IOException ex) {
+            if (ex instanceof AccessDeniedException && Bukkit.isPrimaryThread()) blockedRevision = version;
+            MCPets.getLog().log(Level.SEVERE, "Failed to save pet data for " + uuid, ex);
+        }
+    }
+
+    private void replaceFile(Path temp, Path target, long version) throws IOException {
+        for (int retry = 0; ; retry++) {
+            try {
+                commitFile(temp, target, version);
+                return;
+            } catch (AccessDeniedException ex) {
+                // A backup reader on Windows can briefly prevent a rename. Release
+                // the lock between attempts and never delay the server thread.
+                if (retry >= 3 || Bukkit.isPrimaryThread()) throw ex;
+                try {
+                    Thread.sleep(10L << retry);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    ex.addSuppressed(interrupted);
+                    throw ex;
+                }
             }
         }
+    }
 
-        getConfig().set("Inventories", serializedInventoriesMap);
-
-
-        ArrayList<String> serializedStatsMap = new ArrayList<>();
-
-        for (PetStats stats : PetStats.getPetStats(uuid)) {
-            serializedStatsMap.add(stats.serialize());
+    private synchronized void commitFile(Path temp, Path target, long version) throws IOException {
+        // A newer manual save, logout or reload supersedes this snapshot.
+        if (version != revision) return;
+        try {
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException ex) {
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
         }
-
-        getConfig().set("PetStats", serializedStatsMap);
-
-        getConfig().set("LastActivePet", lastActivePet);
-        super.save();
     }
 
     @Override
@@ -106,7 +182,10 @@ public class PlayerDataNoDatabase extends AbstractConfig {
             PetStats stats = PetStats.unserialize(seria);
             if (stats == null)
                 continue;
-            stats.launchTimers();
+            // A healthy pet must be summonable on the same tick as the first YAML read.
+            if (stats.isDead()) {
+                stats.launchTimers();
+            }
             PetStats.register(stats);
         }
 

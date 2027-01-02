@@ -36,7 +36,7 @@ public class ModelEngineListeners implements Listener {
 
         Bukkit.getScheduler().runTask(MCPets.getInstance(), () -> {
             Pet pet = Pet.getFromEntity(entity);
-            if (pet != null && pet.isDespawnOnDismount()) {
+            if (pet != null && pet.isDespawnOnDismount() && pet.isCurrentMob(entity)) {
                 pet.despawn(PetDespawnReason.DISMOUNT);
             }
         });

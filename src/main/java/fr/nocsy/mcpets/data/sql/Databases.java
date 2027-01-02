@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.StringJoiner;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
@@ -23,8 +24,8 @@ public class Databases {
     @Setter
     public static MySQLDB mySQL;
 
-    private static String table = GlobalConfig.getInstance().getMySQL_Prefix() + "mcpets_player_data";
-    private static String activeTable = GlobalConfig.getInstance().getMySQL_Prefix() + "mcpets_active_pet";
+    private static String table;
+    private static String activeTable;
     private static ConcurrentHashMap<UUID, Object> playerLocks = new ConcurrentHashMap<>();
 
     // -------------------------------------------------------------------------
@@ -55,22 +56,38 @@ public class Databases {
         public long   getUpdatedAt() { return updatedAt; }
     }
 
+    private static String playerTable() {
+        return GlobalConfig.getInstance().getMySQL_Prefix() + "mcpets_player_data";
+    }
+
+    public static boolean usesCurrentSettings() {
+        GlobalConfig config = GlobalConfig.getInstance();
+        return !config.isDisableMySQL() && config.isDatabaseSupport() && mySQL != null
+                && mySQL.matches(config) && playerTable().equals(table);
+    }
+
     public static boolean init() {
         if (GlobalConfig.getInstance().isDisableMySQL()) {
+            closeConnection();
             MCPets.getInstance().getLogger().info("MySQL is disabled. Flat support will be used.");
             return false;
         }
-        Databases.setMySQL(new MySQLDB(GlobalConfig.getInstance().getMySQL_USER(),
+        MySQLDB next = new MySQLDB(GlobalConfig.getInstance().getMySQL_USER(),
                 GlobalConfig.getInstance().getMySQL_PASSWORD(),
                 GlobalConfig.getInstance().getMySQL_HOST(),
                 GlobalConfig.getInstance().getMySQL_PORT(),
-                GlobalConfig.getInstance().getMySQL_DB()));
-        if (!Databases.getMySQL().init()) {
+                GlobalConfig.getInstance().getMySQL_DB());
+        if (!next.init()) {
+            closeConnection();
             MCPets.getInstance().getLogger().info("[Database] Can't initialize MySQL.");
             MCPets.getInstance().getLogger().info("[Database] Will be using YAML support instead (no worry it's not a bug).");
             GlobalConfig.getInstance().setDatabaseSupport(false);
             return false;
         }
+        closeConnection();
+        setMySQL(next);
+        table = playerTable();
+        activeTable = GlobalConfig.getInstance().getMySQL_Prefix() + "mcpets_active_pet";
         GlobalConfig.getInstance().setDatabaseSupport(true);
         createSQLTables();
         return true;
@@ -218,63 +235,45 @@ public class Databases {
     }
 
     public static void saveData() {
-        if (!GlobalConfig.getInstance().isDatabaseSupport())
-            return;
-
-        getMySQL().query("TRUNCATE " + table);
-
-        for (UUID uuid : PlayerData.getRegisteredData().keySet()) {
-            synchronized (getLockForPlayer(uuid)) {
-                PlayerData pd = PlayerData.getRegisteredData().get(uuid);
-
-                String names = buildStringSerialized(pd.getMapOfRegisteredNames());
-                String inventories = buildStringSerialized(pd.getMapOfRegisteredInventories());
-                String lastActivePet = pd.getLastActivePet();
-                if (lastActivePet == null) lastActivePet = "";
-
-                StringBuilder data = new StringBuilder();
-
-                for (PetStats stats : PetStats.getPetStats(uuid)) {
-                    data.append(stats.serialize()).append(";;;");
-                }
-                if (data.length() > 0)
-                    data = new StringBuilder(data.substring(0, data.length() - 3));
-
-                getMySQL().preparedQuery("INSERT INTO " + table + " (uuid, names, inventories, data, lastActivePet) VALUES (?, ?, ?, ?, ?)",
-                        uuid.toString(), names, inventories, data.toString(), lastActivePet);
-            }
-        }
+        if (!GlobalConfig.getInstance().isDatabaseSupport()) return;
+        // Players leave the cache on quit. A full save must preserve those rows.
+        PlayerData.loadedPlayers().forEach(PlayerData::save);
     }
 
     public static void savePlayerData(UUID playerUUID) {
-        if (!GlobalConfig.getInstance().isDatabaseSupport())
-            return;
-        if (!PlayerData.isRegistered(playerUUID))
-            return;
+        if (!GlobalConfig.getInstance().isDatabaseSupport()) return;
+        PlayerData player = PlayerData.getIfLoaded(playerUUID);
+        if (player != null) player.save();
+    }
 
-        synchronized (getLockForPlayer(playerUUID)) {
-            PlayerData pd = PlayerData.getRegisteredData().get(playerUUID);
-
-            String names = buildStringSerialized(pd.getMapOfRegisteredNames());
-            String inventories = buildStringSerialized(pd.getMapOfRegisteredInventories());
-            String lastActivePet = pd.getLastActivePet();
-            if (lastActivePet == null) lastActivePet = "";
-
-            StringBuilder data = new StringBuilder();
-
-            for (PetStats stats : PetStats.getPetStats(playerUUID)) {
-                data.append(stats.serialize()).append(";;;");
+    static Runnable prepareSave(PlayerData player, PlayerData.Snapshot snapshot, long revision) {
+        UUID uuid = player.getUuid();
+        MySQLDB connection = getMySQL();
+        return () -> {
+            if (!player.isCurrentSave(revision)) return;
+            String names = buildStringSerialized(snapshot.names());
+            String inventories = buildStringSerialized(snapshot.inventories());
+            String stats = String.join(";;;", snapshot.stats());
+            String lastActivePet = snapshot.lastActivePet();
+            synchronized (getLockForPlayer(uuid)) {
+                if (connection != getMySQL() || !player.isCurrentSave(revision)) return;
+                try {
+                    // The existing schema has no unique key on uuid. Update in place so a
+                    // failed insert cannot leave the player without a row.
+                    int matched = connection.update("UPDATE " + table
+                                    + " SET names=?, inventories=?, data=?, lastActivePet=? WHERE uuid=?",
+                            names, inventories, stats, lastActivePet, uuid.toString());
+                    if (matched == 0) {
+                        connection.update("INSERT INTO " + table
+                                        + " (uuid, names, inventories, data, lastActivePet) "
+                                        + "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM " + table + " WHERE uuid=?)",
+                                uuid.toString(), names, inventories, stats, lastActivePet, uuid.toString());
+                    }
+                } catch (SQLException ex) {
+                    MCPets.getLog().log(Level.SEVERE, "Failed to save pet data for " + uuid, ex);
+                }
             }
-            if (data.length() > 0)
-                data = new StringBuilder(data.substring(0, data.length() - 3));
-
-            // First, delete the existing data for the player
-            getMySQL().preparedQuery("DELETE FROM " + table + " WHERE uuid=?", playerUUID.toString());
-
-            // Then, insert the new data for the player
-            getMySQL().preparedQuery("INSERT INTO " + table + " (uuid, names, inventories, data, lastActivePet) VALUES (?, ?, ?, ?, ?)",
-                    playerUUID.toString(), names, inventories, data.toString(), lastActivePet);
-        }
+        };
     }
 
     // -------------------------------------------------------------------------
@@ -350,19 +349,14 @@ public class Databases {
             return;
 
         mySQL.close();
+        mySQL = null;
+        GlobalConfig.getInstance().setDatabaseSupport(false);
     }
 
-    private static String buildStringSerialized(Map<String,String> map) {
-        String builder = "";
-        for (String id : map.keySet()) {
-            String seria = map.get(id);
-            String seriaId = id + ";;" + seria;
-            if (builder.isBlank())
-                builder = seriaId;
-            else
-                builder = builder + ";;;" + seriaId;
-        }
-        return builder;
+    private static String buildStringSerialized(Map<String, String> map) {
+        StringJoiner values = new StringJoiner(";;;");
+        map.forEach((id, value) -> values.add(id + ";;" + value));
+        return values.toString();
     }
 
     public static ConcurrentHashMap<String, String> unserializeData(ResultSet resultSet, String targetedColumn) throws SQLException {

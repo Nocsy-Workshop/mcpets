@@ -59,6 +59,7 @@ public enum Language {
     NOT_MOUNTABLE("§cThis pet has no mounting point."),
     ALREADY_MOUNTING("§cYou are already riding something. Please dismount before you attempt again."),
     NOT_MOUNTABLE_HERE("§cYou can't ride a pet in this area."),
+    NOT_ENOUGH_MOUNT_SPACE("§cThere isn't enough room to ride your pet here."),
     CANT_MOUNT_PET_YET("§cYou do not have the permission to ride that pet."),
     CANT_FOLLOW_HERE("§cYour pet can't follow you in this area."),
     TYPE_NAME_IN_CHAT("§aWrite down in the chat the name of your pet."),
